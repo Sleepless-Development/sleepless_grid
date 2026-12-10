@@ -30,8 +30,12 @@ end
 
 local function readRoutingBucket()
 	local state = LocalPlayer.state
-	local current = stateBucket(state.currentBucket)
-	if current ~= nil then return current end
+	local routing = state.routing
+	if type(routing) == 'table' then
+		local current = stateBucket(routing.bucket)
+		if current ~= nil then return current end
+	end
+
 	local instance = stateBucket(state.instance)
 	if instance ~= nil then return instance end
 	return 0
@@ -316,12 +320,18 @@ end)
 
 local routingBag = ('player:%s'):format(cache.serverId)
 
-local function onRoutingState(_, _, value)
-	if type(value) ~= 'number' then return end
-	applyRoutingBucket(value)
+local function onRoutingState(_, key, value)
+	local bucket = value
+	if key == 'routing' then
+		if type(value) ~= 'table' then return end
+		bucket = value.bucket
+	end
+
+	if type(bucket) ~= 'number' then return end
+	applyRoutingBucket(bucket)
 end
 
-AddStateBagChangeHandler('currentBucket', routingBag, onRoutingState)
+AddStateBagChangeHandler('routing', routingBag, onRoutingState)
 AddStateBagChangeHandler('instance', routingBag, onRoutingState)
 
 local function registerCellHandler(onLoad, onUnload)
@@ -425,7 +435,8 @@ end
 ---@return number bucket
 ---@return string | nil bucketName
 function grid.getRoutingBucket()
-	local name = LocalPlayer.state.currentBucketName
+	local routing = LocalPlayer.state.routing
+	local name = type(routing) == 'table' and routing.name or nil
 	if type(name) ~= 'string' or name == '' then
 		name = nil
 	end

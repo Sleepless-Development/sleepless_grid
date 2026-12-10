@@ -307,6 +307,15 @@ local function releasePlayer(playerId)
 	dirty[playerId] = nil
 end
 
+local function movementSpeed(ped)
+	local vehicle = GetVehiclePedIsIn(ped, false)
+	if vehicle ~= 0 then
+		return GetEntitySpeed(vehicle)
+	end
+
+	return GetEntitySpeed(ped)
+end
+
 local function reconcilePlayer(playerId, depth)
 	depth = depth or 0
 	playerId = normalizePlayerId(playerId)
@@ -354,7 +363,7 @@ local function reconcilePlayer(playerId, depth)
 	local cellX, cellY = utils.getCellFromCoords(coords)
 	local cellId = utils.makeCellId(cellX, cellY)
 	local wasFast = fastBuffer[playerId] == true
-	local bufferSize, isFast = utils.resolveBufferSize(wasFast, GetEntitySpeed(ped))
+	local bufferSize, isFast = utils.resolveBufferSize(wasFast, movementSpeed(ped))
 	local aborted = false
 
 	if playerBucket[playerId] ~= nil and playerBucket[playerId] ~= bucket then
@@ -472,7 +481,9 @@ AddEventHandler('onPlayerBucketChange', function(playerId)
 		return
 	end
 
-	reconcilePlayer(playerId)
+	SetTimeout(0, function()
+		reconcilePlayer(playerId)
+	end)
 end)
 
 CreateThread(function()
@@ -816,4 +827,132 @@ end
 ---@return integer
 function grid.getBufferSize()
 	return config.bufferSize
+end
+
+local function tell(playerId, description)
+	lib.print.info(description)
+	lib.notify(playerId, {
+		title = 'Grid',
+		description = description,
+		type = 'inform',
+	})
+end
+
+local function callerCell(playerId)
+	local ped = GetPlayerPed(playerId)
+	if not ped or ped == 0 then return end
+
+	local coords = GetEntityCoords(ped)
+	if not coords then return end
+
+	return grid.getCellIdFromCoords(coords), liveBucket(playerId)
+end
+
+local function formatIds(ids)
+	if not ids or #ids == 0 then return 'none' end
+
+	table.sort(ids)
+	local parts = {}
+	for i = 1, #ids do
+		parts[i] = tostring(ids[i])
+	end
+
+	return table.concat(parts, ',')
+end
+
+local function otherPlayers(playerId)
+	local others = {}
+	local players = GetPlayers()
+	for i = 1, #players do
+		local id = tonumber(players[i])
+		if id and id ~= playerId then
+			others[#others + 1] = id
+		end
+	end
+
+	return others
+end
+
+local function sameCellPartner(playerId, cellId, bucket)
+	local others = otherPlayers(playerId)
+	for i = 1, #others do
+		local otherId = others[i]
+		local otherCell, otherBucket = callerCell(otherId)
+		if otherCell == cellId and otherBucket == bucket then
+			return otherId
+		end
+	end
+end
+
+local function reportCell(playerId)
+	local cellId, bucket = callerCell(playerId)
+	if not cellId or bucket == nil then
+		tell(playerId, 'no cell')
+		return
+	end
+
+	local here = grid.getPlayersFromCell(cellId, false, bucket)
+	tell(playerId, ('cell %s bucket %s players %s'):format(cellId, bucket, formatIds(here)))
+end
+
+local function gridTestCommand(playerId, args)
+	if playerId == 0 then return end
+
+	local action = args[1]
+	if action == 'split' then
+		if GetResourceState('sleepless_routing') ~= 'started' then
+			tell(playerId, 'routing is not started')
+			return
+		end
+
+		local cellId, bucket = callerCell(playerId)
+		if not cellId or bucket == nil then
+			tell(playerId, 'no cell')
+			return
+		end
+
+		local partner = sameCellPartner(playerId, cellId, bucket)
+		if not partner then
+			tell(playerId, 'stand in the same cell first')
+			return
+		end
+
+		local bucketId = exports.sleepless_routing:requestBucketId('grid_test', false)
+		if not bucketId then
+			tell(playerId, 'routing bucket failed')
+			return
+		end
+
+		local moved = exports.sleepless_routing:addPlayerToBucket(partner, bucketId, true)
+		reconcilePlayer(partner)
+		local here = grid.getPlayersFromCell(cellId, false, bucket)
+		local there = grid.getPlayersFromCell(cellId, false, bucketId)
+		tell(playerId, ('moved %s, here %s, there %s'):format(tostring(moved), formatIds(here), formatIds(there)))
+		return
+	end
+
+	if action == 'join' then
+		if GetResourceState('sleepless_routing') ~= 'started' then
+			tell(playerId, 'routing is not started')
+			return
+		end
+
+		local players = GetPlayers()
+		for i = 1, #players do
+			local id = tonumber(players[i])
+			if id then
+				exports.sleepless_routing:routePlayerToGlobalBucket(id)
+				reconcilePlayer(id)
+			end
+		end
+
+		reportCell(playerId)
+		return
+	end
+
+	reportCell(playerId)
+end
+
+if config.debug then
+	RegisterCommand('gridtest', gridTestCommand, true)
 end
